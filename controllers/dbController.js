@@ -2,6 +2,7 @@ const { sequelize } = require('../config/database');
 const {
   Buyer, Customer, Cutter, Fabricator, Finisher, Printer, Supplier, RawMaterial, Unit,
   PI, PIProduct, PO, POItem, Receipt, ReceiptItem, Cutting, CuttingItem,
+  Accessory, AccessoryPO, AccessoryPOItem, AccessoryReceipt, AccessoryReceiptItem,
   PrinterIssue, PrinterReceive, StitcherIssue, StitcherReceive, Finishing, Shipment
 } = require('../models');
 
@@ -20,6 +21,16 @@ async function validateDbState(data, companyId) {
   let receipts = data.receipts;
   if (receipts === undefined) {
     receipts = (await Receipt.findAll({ where: { companyId }, include: [{ model: ReceiptItem, as: 'items' }] })).map(r => r.toJSON());
+  }
+
+  let accessoryPos = data.accessoryPos;
+  if (accessoryPos === undefined) {
+    accessoryPos = (await AccessoryPO.findAll({ where: { companyId }, include: [{ model: AccessoryPOItem, as: 'items' }] })).map(p => p.toJSON());
+  }
+
+  let accessoryReceipts = data.accessoryReceipts;
+  if (accessoryReceipts === undefined) {
+    accessoryReceipts = (await AccessoryReceipt.findAll({ where: { companyId }, include: [{ model: AccessoryReceiptItem, as: 'items' }] })).map(r => r.toJSON());
   }
 
   let cuttings = data.cuttings;
@@ -64,6 +75,7 @@ async function validateDbState(data, companyId) {
   const rawMaterials = (await RawMaterial.findAll({ where: { companyId } })).map(m => m.toJSON());
 
   // 1. RM Stock IN Validation: qty received cannot exceed ordered PO quantity (grouped by supplier + material + color)
+  if (data.receipts !== undefined) {
   for (let rIdx = 0; rIdx < receipts.length; rIdx++) {
     const rec = receipts[rIdx];
     const recItems = rec.items || [];
@@ -89,41 +101,75 @@ async function validateDbState(data, companyId) {
       }
     }
   }
+  }
 
-  // 2. Cutting Validation: output cutting qty cannot exceed ordered PI qty + 2% allowance
+  // 1b. Accessory Stock IN Validation: qty received cannot exceed ordered PO quantity (grouped by supplier + material + color)
+  if (data.accessoryReceipts !== undefined) {
+  for (let rIdx = 0; rIdx < accessoryReceipts.length; rIdx++) {
+    const rec = accessoryReceipts[rIdx];
+    const recItems = rec.items || [];
+    for (let iIdx = 0; iIdx < recItems.length; iIdx++) {
+      const item = recItems[iIdx];
+      if (!item.name || !item.qty) continue;
+
+      // Find total ordered in POs for this supplier + material + color
+      const orderedQty = accessoryPos
+         .filter(po => po.supplier === rec.supplier)
+         .flatMap(po => (po.items || []).filter(it => it.name === item.name && (it.color || '') === (item.color || '')))
+         .reduce((sum, it) => sum + Number(it.qty || 0), 0);
+
+      // Find total received in other receipts for this supplier + material + color
+      const alreadyReceived = accessoryReceipts
+         .filter(r => r.id !== rec.id && r.supplier === rec.supplier)
+         .flatMap(r => (r.items || []).filter(it => it.name === item.name && (it.color || '') === (item.color || '')))
+         .reduce((sum, it) => sum + Number(it.qty || 0), 0);
+
+      const available = orderedQty - alreadyReceived;
+      if (orderedQty > 0 && Number(item.qty) > available) {
+        return `VALIDATION ERROR in Accessory Stock IN: Received quantity (${item.qty}) for "${item.name}" exceeds available PO balance (${available}) for supplier "${rec.supplier}".`;
+      }
+    }
+  }
+  }
+
+  // ---- 2% TOLERANCE VALIDATION (commented out) ----
+  // for (let cIdx = 0; cIdx < cuttings.length; cIdx++) {
+  //   const cut = cuttings[cIdx];
+  //   const cutItems = cut.items || [];
+  //   const selectedPi = pis.find(p => p.piNo === cut.piNo);
+  //   for (let iIdx = 0; iIdx < cutItems.length; iIdx++) {
+  //     const item = cutItems[iIdx];
+  //     if (!item.itemNo) continue;
+  //     if (item.qty && Number(item.qty) > 0) {
+  //       if (selectedPi) {
+  //         const matchingProduct = selectedPi.products.find(p => p.itemNo === item.itemNo);
+  //         if (matchingProduct) {
+  //           const piQty = Number(matchingProduct.qty || 0);
+  //           const limit = piQty * 1.02; // 2% allowance
+  //           const totalCutOther = cuttings
+  //             .filter(c => c.id !== cut.id && c.piNo === cut.piNo)
+  //             .flatMap(c => (c.items || []).filter(it => it.itemNo === item.itemNo))
+  //             .reduce((sum, it) => sum + Number(it.qty || 0), 0);
+  //           const totalCutCurrent = cutItems
+  //             .filter(it => it.itemNo === item.itemNo)
+  //             .reduce((sum, it) => sum + Number(it.qty || 0), 0);
+  //           if (totalCutCurrent + totalCutOther > limit) {
+  //             return `VALIDATION ERROR in Cutting: Total cut quantity (${totalCutCurrent + totalCutOther}) for Item "${item.itemNo}" under PI "${cut.piNo}" exceeds order quantity with 2% allowance limit (${limit} pcs).`;
+  //           }
+  //         }
+  //       }
+  //     }
+  // ---- END 2% TOLERANCE VALIDATION ----
+
+  // 2b. Cutting Raw Material Validation: used + rejection cannot exceed available stock
+  if (data.cuttings !== undefined) {
   for (let cIdx = 0; cIdx < cuttings.length; cIdx++) {
     const cut = cuttings[cIdx];
     const cutItems = cut.items || [];
-    const selectedPi = pis.find(p => p.piNo === cut.piNo);
 
     for (let iIdx = 0; iIdx < cutItems.length; iIdx++) {
       const item = cutItems[iIdx];
       if (!item.itemNo) continue;
-
-      if (item.qty && Number(item.qty) > 0) {
-        if (selectedPi) {
-          const matchingProduct = selectedPi.products.find(p => p.itemNo === item.itemNo);
-          if (matchingProduct) {
-            const piQty = Number(matchingProduct.qty || 0);
-            const limit = piQty * 1.02; // 2% allowance
-
-            // Calculate total already cut for this PI + ItemNo in other cutting lots
-            const totalCutOther = cuttings
-              .filter(c => c.id !== cut.id && c.piNo === cut.piNo)
-              .flatMap(c => (c.items || []).filter(it => it.itemNo === item.itemNo))
-              .reduce((sum, it) => sum + Number(it.qty || 0), 0);
-
-            // Plus all rows in the current cutting lot for this itemNo
-            const totalCutCurrent = cutItems
-              .filter(it => it.itemNo === item.itemNo)
-              .reduce((sum, it) => sum + Number(it.qty || 0), 0);
-
-            if (totalCutCurrent + totalCutOther > limit) {
-              return `VALIDATION ERROR in Cutting: Total cut quantity (${totalCutCurrent + totalCutOther}) for Item "${item.itemNo}" under PI "${cut.piNo}" exceeds order quantity with 2% allowance limit (${limit} pcs).`;
-            }
-          }
-        }
-      }
 
       // Validate raw material used + rejection doesn't exceed RM Stock IN received quantity + master openingQty
       if (item.rawMaterial) {
@@ -156,9 +202,12 @@ async function validateDbState(data, companyId) {
       }
     }
   }
+  }
 
   // 3. Printer Issue Validation
   const printerIssues = printerJobs.issues || [];
+  const printerReceives = printerJobs.receives || [];
+  if (data.printerJobs !== undefined) {
   for (let idx = 0; idx < printerIssues.length; idx++) {
     const issue = printerIssues[idx];
     if (!issue.piNo || !issue.itemNo || !issue.qty) continue;
@@ -191,10 +240,13 @@ async function validateDbState(data, companyId) {
   }
 
   // 4. Printer Receive Validation
-  const printerReceives = printerJobs.receives || [];
   for (let idx = 0; idx < printerReceives.length; idx++) {
     const rec = printerReceives[idx];
-    if (!rec.printerName || !rec.piNo || !rec.itemNo || !rec.qty) continue;
+    if (!rec.printerName || !rec.piNo || !rec.itemNo) continue;
+    const currentTotal = Number(rec.qty || 0) +
+      Number(rec.rejectionFabricator || 0) +
+      Number(rec.rejectionFactory || 0);
+    if (currentTotal <= 0) continue;
 
     // Total issued to this printer for this PI + Item
     const totalIssued = printerIssues
@@ -207,15 +259,17 @@ async function validateDbState(data, companyId) {
       .reduce((sum, r) => sum + Number(r.qty || 0) + Number(r.rejectionFabricator || 0) + Number(r.rejectionFactory || 0), 0);
 
     const availableToReceive = totalIssued - totalReceivedOther;
-    const currentTotal = Number(rec.qty) + Number(rec.rejectionFabricator || 0) + Number(rec.rejectionFactory || 0);
 
     if (currentTotal > availableToReceive) {
       return `VALIDATION ERROR in Printer Job Receive: Total received + rejected quantity (${currentTotal}) for Item "${rec.itemNo}" from Printer "${rec.printerName}" exceeds pending balance (${availableToReceive}).`;
     }
   }
+  }
 
   // 5. Stitcher Issue Validation: Qty issued to stitcher cannot exceed printed received (or cut panels if printing = "No")
   const stitcherIssues = stitcherJobs.issues || [];
+  const stitcherReceives = stitcherJobs.receives || [];
+  if (data.stitcherJobs !== undefined) {
   for (let idx = 0; idx < stitcherIssues.length; idx++) {
     const issue = stitcherIssues[idx];
     if (!issue.piNo || !issue.itemNo || !issue.qty) continue;
@@ -252,10 +306,9 @@ async function validateDbState(data, companyId) {
   }
 
   // 6. Stitcher Receive Validation: Received qty + rejections cannot exceed stitcher issued qty
-  const stitcherReceives = stitcherJobs.receives || [];
   for (let idx = 0; idx < stitcherReceives.length; idx++) {
     const rec = stitcherReceives[idx];
-    if (!rec.fabricatorName || !rec.piNo || !rec.itemNo || !rec.qty) continue;
+    if (!rec.fabricatorName || !rec.piNo || !rec.itemNo) continue;
 
     // Total issued to this fabricator for this PI + Item
     const totalIssued = stitcherIssues
@@ -270,12 +323,15 @@ async function validateDbState(data, companyId) {
     const availableToReceive = totalIssued - totalReceivedOther;
     const currentTotal = Number(rec.qty) + Number(rec.rejectionFabricator || 0) + Number(rec.rejectionFactory || 0);
 
+    if (currentTotal <= 0) continue;
     if (currentTotal > availableToReceive) {
       return `VALIDATION ERROR in Stitcher Job Receive: Total received + rejected quantity (${currentTotal}) for Item "${rec.itemNo}" from Fabricator "${rec.fabricatorName}" exceeds pending balance (${availableToReceive}).`;
     }
   }
+  }
 
   // 7. Finishing & Packing Validation: Qty finished cannot exceed stitched received qty
+  if (data.finishing !== undefined) {
   for (let idx = 0; idx < finishing.length; idx++) {
     const fNode = finishing[idx];
     if (!fNode.piNo || !fNode.itemNo || !fNode.qty) continue;
@@ -297,8 +353,10 @@ async function validateDbState(data, companyId) {
       return `VALIDATION ERROR in Finishing: Total finished + rejected quantity (${currentTotal}) for Item "${fNode.itemNo}" under PI "${fNode.piNo}" exceeds available stitched received quantity (${availableToFinish}).`;
     }
   }
+  }
 
   // 8. Shipment Validation: Shipped quantity cannot exceed finished and packed quantity
+  if (data.shipments !== undefined) {
   for (let idx = 0; idx < shipments.length; idx++) {
     const ship = shipments[idx];
     if (!ship.piNo || !ship.itemNo || !ship.qty) continue;
@@ -318,6 +376,7 @@ async function validateDbState(data, companyId) {
       return `VALIDATION ERROR in Shipment: Shipped quantity (${ship.qty}) for Item "${ship.itemNo}" under PI "${ship.piNo}" exceeds available packed quantity (${availableToShip}).`;
     }
   }
+  }
 
   return null;
 }
@@ -327,7 +386,8 @@ exports.getDbState = async (req, res) => {
   try {
     const [
       pis, pos, receipts, cuttings, printerIssues, printerReceives,
-      stitcherIssues, stitcherReceives, finishing, shipments
+      stitcherIssues, stitcherReceives, finishing, shipments,
+      accessoryPos, accessoryReceipts
     ] = await Promise.all([
       PI.findAll({ where: { companyId }, include: [{ model: PIProduct, as: 'products' }] }),
       PO.findAll({ where: { companyId }, include: [{ model: POItem, as: 'items' }] }),
@@ -338,7 +398,9 @@ exports.getDbState = async (req, res) => {
       StitcherIssue.findAll({ where: { companyId } }),
       StitcherReceive.findAll({ where: { companyId } }),
       Finishing.findAll({ where: { companyId } }),
-      Shipment.findAll({ where: { companyId } })
+      Shipment.findAll({ where: { companyId } }),
+      AccessoryPO.findAll({ where: { companyId }, include: [{ model: AccessoryPOItem, as: 'items' }] }),
+      AccessoryReceipt.findAll({ where: { companyId }, include: [{ model: AccessoryReceiptItem, as: 'items' }] })
     ]);
 
     // Format identical to frontend defaultDb / mockDb structure
@@ -356,7 +418,9 @@ exports.getDbState = async (req, res) => {
         receives: stitcherReceives.map(r => r.toJSON())
       },
       finishing: finishing.map(f => f.toJSON()),
-      shipments: shipments.map(s => s.toJSON())
+      shipments: shipments.map(s => s.toJSON()),
+      accessoryPos: accessoryPos.map(p => p.toJSON()),
+      accessoryReceipts: accessoryReceipts.map(r => r.toJSON())
     };
 
     res.json(dbState);
@@ -381,6 +445,7 @@ exports.saveDbState = async (req, res) => {
 
     const {
       pis, pos, receipts, cuttings,
+      accessoryPos, accessoryReceipts,
       printerJobs, stitcherJobs, finishing, shipments
     } = data;
 
@@ -389,7 +454,9 @@ exports.saveDbState = async (req, res) => {
       const incomingPiIds = pis.map(p => p.id);
       await PI.destroy({ where: { companyId, id: { [sequelize.Sequelize.Op.notIn]: incomingPiIds } }, transaction });
       for (const p of pis) {
-        await PI.upsert({ id: p.id, date: p.date, piNo: p.piNo, companyId }, { transaction });
+        const piData = { date: p.date, piNo: p.piNo, companyId };
+if (p.id) piData.id = p.id;
+await PI.upsert(piData, { transaction });
         await PIProduct.destroy({ where: { piId: p.id }, transaction });
         if (p.products && p.products.length > 0) {
           const productsToInsert = p.products.map(pr => ({
@@ -411,7 +478,9 @@ exports.saveDbState = async (req, res) => {
       const incomingPoIds = pos.map(p => p.id);
       await PO.destroy({ where: { companyId, id: { [sequelize.Sequelize.Op.notIn]: incomingPoIds } }, transaction });
       for (const p of pos) {
-        await PO.upsert({ id: p.id, date: p.date, supplier: p.supplier, poNo: p.poNo, companyId }, { transaction });
+        const poData = { date: p.date, supplier: p.supplier, poNo: p.poNo, companyId };
+if (p.id) poData.id = p.id;
+await PO.upsert(poData, { transaction });
         await POItem.destroy({ where: { poId: p.id }, transaction });
         if (p.items && p.items.length > 0) {
           const itemsToInsert = p.items.map(it => ({
@@ -432,7 +501,10 @@ exports.saveDbState = async (req, res) => {
       const incomingReceiptIds = receipts.map(r => r.id);
       await Receipt.destroy({ where: { companyId, id: { [sequelize.Sequelize.Op.notIn]: incomingReceiptIds } }, transaction });
       for (const r of receipts) {
-        await Receipt.upsert({ id: r.id, date: r.date, supplier: r.supplier, companyId }, { transaction });
+        const receiptData = { date: r.date, supplier: r.supplier, poId: r.poId || r.poNo || null, invoiceNo: r.invoiceNo || null, companyId };
+if (r.id) receiptData.id = r.id;
+await Receipt.upsert(receiptData, { transaction });
+
         await ReceiptItem.destroy({ where: { receiptId: r.id }, transaction });
         if (r.items && r.items.length > 0) {
           const itemsToInsert = r.items.map(it => ({
@@ -440,9 +512,57 @@ exports.saveDbState = async (req, res) => {
             name: it.name,
             color: it.color,
             qty: it.qty,
-            unit: it.unit
+            unit: it.unit,
+            rate: it.rate === '' || it.rate === null || it.rate === undefined ? null : it.rate
           }));
           await ReceiptItem.bulkCreate(itemsToInsert, { transaction });
+        }
+      }
+    }
+
+    // 3b. Sync AccessoryPOs and AccessoryPOItems
+    if (accessoryPos !== undefined) {
+      const incomingPoIds = accessoryPos.map(p => p.id);
+      await AccessoryPO.destroy({ where: { companyId, id: { [sequelize.Sequelize.Op.notIn]: incomingPoIds } }, transaction });
+      for (const p of accessoryPos) {
+        const accPoData = { date: p.date, supplier: p.supplier, poNo: p.poNo, companyId };
+if (p.id) accPoData.id = p.id;
+await AccessoryPO.upsert(accPoData, { transaction });
+        await AccessoryPOItem.destroy({ where: { poId: p.id }, transaction });
+        if (p.items && p.items.length > 0) {
+          const itemsToInsert = p.items.map(it => ({
+            poId: p.id,
+            name: it.name,
+            color: it.color,
+            qty: it.qty,
+            unit: it.unit,
+            rate: it.rate
+          }));
+          await AccessoryPOItem.bulkCreate(itemsToInsert, { transaction });
+        }
+      }
+    }
+
+    // 3c. Sync AccessoryReceipts and AccessoryReceiptItems
+    if (accessoryReceipts !== undefined) {
+      const incomingReceiptIds = accessoryReceipts.map(r => r.id);
+      await AccessoryReceipt.destroy({ where: { companyId, id: { [sequelize.Sequelize.Op.notIn]: incomingReceiptIds } }, transaction });
+      for (const r of accessoryReceipts) {
+        const accRecData = { date: r.date, supplier: r.supplier, poId: r.poId || r.poNo || null, invoiceNo: r.invoiceNo || null, companyId };
+if (r.id) accRecData.id = r.id;
+await AccessoryReceipt.upsert(accRecData, { transaction });
+
+        await AccessoryReceiptItem.destroy({ where: { receiptId: r.id }, transaction });
+        if (r.items && r.items.length > 0) {
+          const itemsToInsert = r.items.map(it => ({
+            receiptId: r.id,
+            name: it.name,
+            color: it.color,
+            qty: it.qty,
+            unit: it.unit,
+            rate: it.rate === '' || it.rate === null || it.rate === undefined ? null : it.rate
+          }));
+          await AccessoryReceiptItem.bulkCreate(itemsToInsert, { transaction });
         }
       }
     }
@@ -452,7 +572,9 @@ exports.saveDbState = async (req, res) => {
       const incomingCuttingIds = cuttings.map(c => c.id);
       await Cutting.destroy({ where: { companyId, id: { [sequelize.Sequelize.Op.notIn]: incomingCuttingIds } }, transaction });
       for (const c of cuttings) {
-        await Cutting.upsert({ id: c.id, date: c.date, piNo: c.piNo, companyId }, { transaction });
+        const cuttingData = { date: c.date, piNo: c.piNo, companyId };
+if (c.id) cuttingData.id = c.id;
+await Cutting.upsert(cuttingData, { transaction });
         await CuttingItem.destroy({ where: { cuttingId: c.id }, transaction });
         if (c.items && c.items.length > 0) {
           const itemsToInsert = c.items.map(it => ({
@@ -481,8 +603,7 @@ exports.saveDbState = async (req, res) => {
       const incomingPrintIssueIds = printerIssues.map(i => i.id);
       await PrinterIssue.destroy({ where: { companyId, id: { [sequelize.Sequelize.Op.notIn]: incomingPrintIssueIds } }, transaction });
       for (const i of printerIssues) {
-        await PrinterIssue.upsert({
-          id: i.id,
+        const printerIssueData = {
           date: i.date,
           printerName: i.printerName,
           piNo: i.piNo,
@@ -493,7 +614,9 @@ exports.saveDbState = async (req, res) => {
           accessoriesColor: i.accessoriesColor,
           remarks: i.remarks,
           companyId
-        }, { transaction });
+        };
+        if (i.id) printerIssueData.id = i.id;
+        await PrinterIssue.upsert(printerIssueData, { transaction });
       }
 
       // 6. Sync Printer Receives
@@ -501,8 +624,7 @@ exports.saveDbState = async (req, res) => {
       const incomingPrintRecIds = printerReceives.map(r => r.id);
       await PrinterReceive.destroy({ where: { companyId, id: { [sequelize.Sequelize.Op.notIn]: incomingPrintRecIds } }, transaction });
       for (const r of printerReceives) {
-        await PrinterReceive.upsert({
-          id: r.id,
+        const printerReceiveData = {
           date: r.date,
           printerName: r.printerName,
           piNo: r.piNo,
@@ -518,7 +640,9 @@ exports.saveDbState = async (req, res) => {
           qcCheckedBy: r.qcCheckedBy,
           remarks: r.remarks,
           companyId
-        }, { transaction });
+        };
+        if (r.id) printerReceiveData.id = r.id;
+        await PrinterReceive.upsert(printerReceiveData, { transaction });
       }
     }
 
@@ -528,8 +652,7 @@ exports.saveDbState = async (req, res) => {
       const incomingStitchIssueIds = stitcherIssues.map(i => i.id);
       await StitcherIssue.destroy({ where: { companyId, id: { [sequelize.Sequelize.Op.notIn]: incomingStitchIssueIds } }, transaction });
       for (const i of stitcherIssues) {
-        await StitcherIssue.upsert({
-          id: i.id,
+        const stitcherIssueData = {
           date: i.date,
           fabricatorName: i.fabricatorName,
           piNo: i.piNo,
@@ -540,7 +663,9 @@ exports.saveDbState = async (req, res) => {
           accessoriesColor: i.accessoriesColor,
           remarks: i.remarks,
           companyId
-        }, { transaction });
+        };
+        if (i.id) stitcherIssueData.id = i.id;
+        await StitcherIssue.upsert(stitcherIssueData, { transaction });
       }
 
       // 8. Sync Stitcher Receives
@@ -548,8 +673,7 @@ exports.saveDbState = async (req, res) => {
       const incomingStitchRecIds = stitcherReceives.map(r => r.id);
       await StitcherReceive.destroy({ where: { companyId, id: { [sequelize.Sequelize.Op.notIn]: incomingStitchRecIds } }, transaction });
       for (const r of stitcherReceives) {
-        await StitcherReceive.upsert({
-          id: r.id,
+        const stitcherReceiveData = {
           date: r.date,
           fabricatorName: r.fabricatorName,
           piNo: r.piNo,
@@ -565,7 +689,9 @@ exports.saveDbState = async (req, res) => {
           qcCheckedBy: r.qcCheckedBy,
           remarks: r.remarks,
           companyId
-        }, { transaction });
+        };
+        if (r.id) stitcherReceiveData.id = r.id;
+        await StitcherReceive.upsert(stitcherReceiveData, { transaction });
       }
     }
 
@@ -574,8 +700,7 @@ exports.saveDbState = async (req, res) => {
       const incomingFinishingIds = finishing.map(f => f.id);
       await Finishing.destroy({ where: { companyId, id: { [sequelize.Sequelize.Op.notIn]: incomingFinishingIds } }, transaction });
       for (const f of finishing) {
-        await Finishing.upsert({
-          id: f.id,
+        const finishingData = {
           date: f.date,
           jobworkerName: f.jobworkerName,
           piNo: f.piNo,
@@ -594,7 +719,9 @@ exports.saveDbState = async (req, res) => {
           qcCheckedBy: f.qcCheckedBy,
           remarks: f.remarks,
           companyId
-        }, { transaction });
+        };
+        if (f.id) finishingData.id = f.id;
+        await Finishing.upsert(finishingData, { transaction });
       }
     }
 
@@ -603,8 +730,7 @@ exports.saveDbState = async (req, res) => {
       const incomingShipmentIds = shipments.map(s => s.id);
       await Shipment.destroy({ where: { companyId, id: { [sequelize.Sequelize.Op.notIn]: incomingShipmentIds } }, transaction });
       for (const s of shipments) {
-        await Shipment.upsert({
-          id: s.id,
+        const shipmentData = {
           date: s.date,
           invNo: s.invNo,
           party: s.party,
@@ -612,7 +738,9 @@ exports.saveDbState = async (req, res) => {
           itemNo: s.itemNo,
           qty: s.qty,
           companyId
-        }, { transaction });
+        };
+        if (s.id) shipmentData.id = s.id;
+        await Shipment.upsert(shipmentData, { transaction });
       }
     }
 
@@ -662,6 +790,12 @@ exports.getTableData = async (req, res) => {
         break;
       case 'shipments':
         data = await Shipment.findAll({ where: { companyId } });
+        break;
+      case 'accessoryPos':
+        data = await AccessoryPO.findAll({ where: { companyId }, include: [{ model: AccessoryPOItem, as: 'items' }] });
+        break;
+      case 'accessoryReceipts':
+        data = await AccessoryReceipt.findAll({ where: { companyId }, include: [{ model: AccessoryReceiptItem, as: 'items' }] });
         break;
       default:
         return res.status(400).json({ error: 'Invalid table name' });

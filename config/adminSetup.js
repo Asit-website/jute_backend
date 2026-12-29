@@ -27,40 +27,68 @@ async function ensureDefaultAdmin() {
       }
     }
 
-    // Safely check and add permissions column to Users table
+    // Safely check and add permissions column to users table
     try {
-      const userDesc = await queryInterface.describeTable('Users');
+      const userDesc = await queryInterface.describeTable('users');
       if (!userDesc.permissions) {
-        await queryInterface.addColumn('Users', 'permissions', {
+        await queryInterface.addColumn('users', 'permissions', {
           type: DataTypes.TEXT,
           allowNull: true
         });
-        console.log('Successfully added missing permissions column to Users table.');
+        console.log('Successfully added missing permissions column to users table.');
       }
     } catch (err) {
-      console.error('Failed to verify/add permissions column to Users table:', err.message);
+      console.error('Failed to verify/add permissions column to users table:', err.message);
     }
 
-    // Safely check and add openingDate and openingQty columns to RawMaterials table
+    // Invoice rate entered on RM Stock IN must be stored with each receipt line
     try {
-      const rmDesc = await queryInterface.describeTable('RawMaterials');
+      const receiptItemDesc = await queryInterface.describeTable('receiptitems');
+      if (!receiptItemDesc.rate) {
+        await queryInterface.addColumn('receiptitems', 'rate', {
+          type: DataTypes.DECIMAL(12, 2),
+          allowNull: true
+        });
+        console.log('Successfully added missing rate column to receiptitems table.');
+      }
+    } catch (err) {
+      console.error('Failed to verify/add rate column to receiptitems table:', err.message);
+    }
+
+    // Safely check and add openingDate and openingQty columns to rawmaterials table
+    try {
+      const rmDesc = await queryInterface.describeTable('rawmaterials');
       if (!rmDesc.openingDate) {
-        await queryInterface.addColumn('RawMaterials', 'openingDate', {
+        await queryInterface.addColumn('rawmaterials', 'openingDate', {
           type: DataTypes.STRING,
           allowNull: true
         });
-        console.log('Successfully added missing openingDate column to RawMaterials table.');
+        console.log('Successfully added missing openingDate column to rawmaterials table.');
       }
       if (!rmDesc.openingQty) {
-        await queryInterface.addColumn('RawMaterials', 'openingQty', {
+        await queryInterface.addColumn('rawmaterials', 'openingQty', {
           type: DataTypes.INTEGER,
           allowNull: true,
           defaultValue: 0
         });
-        console.log('Successfully added missing openingQty column to RawMaterials table.');
+        console.log('Successfully added missing openingQty column to rawmaterials table.');
       }
     } catch (err) {
-      console.error('Failed to verify/add columns to RawMaterials table:', err.message);
+      console.error('Failed to verify/add columns to rawmaterials table:', err.message);
+    }
+
+    // Company logo (shown on login page) — column may not exist on older DBs
+    try {
+      const companyDesc = await queryInterface.describeTable('companies');
+      if (!companyDesc.logo) {
+        await queryInterface.addColumn('companies', 'logo', {
+          type: DataTypes.STRING,
+          allowNull: true
+        });
+        console.log('Successfully added logo column to companies table.');
+      }
+    } catch (err) {
+      console.error('Failed to verify/add logo column to companies:', err.message);
     }
 
     // 1. Ensure Default Company exists

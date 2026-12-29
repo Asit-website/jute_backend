@@ -2,6 +2,7 @@ const { DataTypes } = require('sequelize');
 const { sequelize } = require('../config/database');
 
 const CuttingItem = sequelize.define('CuttingItem', {
+  cuttingId: { type: DataTypes.STRING, allowNull: false },
   cutterName: { type: DataTypes.STRING },
   itemNo: { type: DataTypes.STRING },
   qty: { type: DataTypes.INTEGER },
@@ -14,6 +15,6 @@ const CuttingItem = sequelize.define('CuttingItem', {
   billDate: { type: DataTypes.STRING },
   billFile: { type: DataTypes.STRING },
   remarks: { type: DataTypes.TEXT }
-});
+}, { timestamps: true });
 
 module.exports = CuttingItem;

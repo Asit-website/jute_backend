@@ -1,6 +1,20 @@
 const { sequelize } = require('../config/database');
 const { Company, User } = require('../models');
 
+// Public list for the login page — only id/name/logo of Active companies, no auth
+exports.getPublic = async (req, res) => {
+  try {
+    const companies = await Company.findAll({
+      where: { status: 'Active' },
+      attributes: ['id', 'name', 'logo'],
+      order: [['id', 'ASC']]
+    });
+    res.json(companies);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
 exports.getAll = async (req, res) => {
   try {
     if (req.user.role !== 'superadmin') {
@@ -20,7 +34,7 @@ exports.create = async (req, res) => {
       return res.status(403).json({ error: 'Access denied. Superadmin role required.' });
     }
 
-    const { name, email, password, phone } = req.body;
+    const { name, email, password, phone, logo } = req.body;
     if (!name || !email || !password) {
       return res.status(400).json({ error: 'Please provide company name, admin email, and password.' });
     }
@@ -41,6 +55,7 @@ exports.create = async (req, res) => {
       name,
       email,
       phone,
+      logo: logo || null,
       status: 'Active'
     }, { transaction });
 
@@ -68,7 +83,7 @@ exports.update = async (req, res) => {
     }
 
     const { id } = req.params;
-    const { name, email, password, phone, status } = req.body;
+    const { name, email, password, phone, logo, status } = req.body;
 
     if (!name || !email) {
       return res.status(400).json({ error: 'Please provide company name and admin email.' });
@@ -91,6 +106,7 @@ exports.update = async (req, res) => {
     company.name = name;
     company.email = email;
     company.phone = phone;
+    if (logo !== undefined) company.logo = logo || null;
     if (status) {
       company.status = status;
     }

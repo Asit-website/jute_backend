@@ -13,6 +13,7 @@ const materialController = require('../controllers/materialController');
 const unitController = require('../controllers/unitController');
 const companyController = require('../controllers/companyController');
 const userController = require('../controllers/userController');
+const accessoriesController = require('../controllers/accessoriesController');
 
 router.use(authenticateUser);
 
@@ -45,5 +46,6 @@ bindRoutes('printers', printerController);
 bindRoutes('suppliers', supplierController);
 bindRoutes('materials', materialController);
 bindRoutes('units', unitController);
+bindRoutes('accessories', accessoriesController);
 
 module.exports = router;

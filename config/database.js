@@ -9,28 +9,35 @@ const database = process.env.DB_NAME || 'jute_crm';
 const port = process.env.DB_PORT || 3306;
 
 async function ensureDatabaseExists() {
+  const connection = await mysql.createConnection({
+    host,
+    user,
+    password,
+    port
+  });
+
   try {
-    const connection = await mysql.createConnection({
-      host,
-      user,
-      password,
-      port
-    });
     await connection.query(`CREATE DATABASE IF NOT EXISTS \`${database}\`;`);
+  } finally {
     await connection.end();
-    console.log(`Database "${database}" verified/created successfully.`);
-  } catch (err) {
-    console.error('Failed to ensure database exists:', err.message);
   }
+
+  console.log(`Database "${database}" verified/created successfully.`);
 }
 
 const sequelize = new Sequelize(database, user, password, {
   host,
   port,
   dialect: 'mysql',
-  logging: false, // Set to console.log to debug query details
+  retry: {
+    max: 3,
+    match: [/ECONNRESET/, /ETIMEDOUT/, /EPIPE/, /PROTOCOL_CONNECTION_LOST/],
+    backoffBase: 500,
+    backoffExponent: 1.5
+  },
+  logging: false,
   define: {
-    timestamps: true, // Auto-add createdAt and updatedAt
+    timestamps: true
   }
 });
 

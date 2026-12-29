@@ -8,6 +8,9 @@ const User = sequelize.define('User', {
   password: { type: DataTypes.STRING, allowNull: false },
   role: { type: DataTypes.STRING, defaultValue: 'admin' },
   permissions: { type: DataTypes.TEXT, allowNull: true }
+}, {
+  tableName: 'users',
+  timestamps: true
 });
 
 module.exports = User;

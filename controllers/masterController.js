@@ -47,5 +47,6 @@ module.exports = {
   printers: makeCrud(models.Printer),
   suppliers: makeCrud(models.Supplier),
   materials: makeCrud(models.RawMaterial),
-  units: makeCrud(models.Unit)
+  units: makeCrud(models.Unit),
+  accessories: makeCrud(models.Accessory)
 };
